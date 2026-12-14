@@ -8,6 +8,13 @@ Public repository for [bubble.rathtakrit.com](https://bubble.rathtakrit.com). Ev
 - **Worker and database (`worker/`, `migrations/`).** Cloudflare Worker (`worker/index.ts`, `worker/vote-api.ts`) serves static assets from `dist/` and `/api/*` endpoints backed by Cloudflare D1 (`will-it-pop`, `migrations/0001_votes.sql`).
 - **Content and design (`data/`, `docs/story/`, `design/`).** Sourced JSON datasets live in `data/` (`companies.json`, `values.json`, `deals.json`, `news.json`, `data/past/dotcom/`, `data/past/housing/`, and `data/cpi.json`). Story chapters live in `docs/story/`. Reference HTML boards live in `design/`.
 
+## Source of truth and repo hygiene
+
+- **Source of truth:** live `src/`, `worker/`, `data/`, `migrations/`, `git`, worktrees, and GitHub Issues/PRs. Verify state from them rather than prose docs.
+- Put tasks, build plans, and checklists in GitHub Issues and PRs; put disposable worker briefs, logs, and screenshots in `.worker/` (git-ignored).
+- Keep the repo free of committed plans, audits, trackers, status logs, handovers, or duplicate generic skills.
+- Do reversible code, test, and doc work without human-blocker checklists, keeping the owner-approval gates under `## Never`.
+
 ## Never
 
 - Commit secrets, keys, tokens, passwords, `.env` files, or private personal data.
