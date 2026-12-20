@@ -1,10 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { collectPreloads, datasetModulePreload, injectModulePreloads } from "./modulepreload.mjs";
+import { collectPreloads, DATASET_MODULE_RE, datasetModulePreload, injectModulePreloads } from "./modulepreload.mjs";
+
+test("modulepreload captures the dataset name for every dataset module", () => {
+  const dir = new URL("../src/lib/datasets/", import.meta.url);
+  const files = readdirSync(dir).filter((file) => file.endsWith(".ts")).sort();
+  assert.ok(files.length > 0, "Expected dataset modules in src/lib/datasets/");
+  for (const file of files) {
+    const moduleId = `/src/lib/datasets/${file}`;
+    assert.equal(DATASET_MODULE_RE.exec(moduleId)?.[1], file.slice(0, -3),
+      `Update DATASET_MODULE_RE in scripts/modulepreload.mjs to cover ${moduleId}`);
+  }
+});
 
 const EXPLORE_ENTRY = "_astro/ExplorePage.astro_astro_type_script_index_0_lang.BT4dB5Gt.js";
 const COMPARE_ENTRY = "_astro/ComparePage.astro_astro_type_script_index_0_lang.BgZCWRf2.js";

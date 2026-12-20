@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const HTML_TOKEN_RE =
   /<!--[\s\S]*?-->|<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>[\s\S]*?<\/script>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style>|<(\/?[a-zA-Z][^\s/>]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
 const ATTR_RE = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-const DATASET_MODULE_RE = /\/src\/lib\/datasets\/(ai|dotcom|housing)\.ts$/;
+export const DATASET_MODULE_RE = /\/src\/lib\/datasets\/(ai|dotcom|housing)\.ts$/;
 
 function getAttr(attrs, targetName) {
   const lowerTarget = targetName.toLowerCase();
