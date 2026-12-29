@@ -16,8 +16,15 @@ import {
   valuePointOn,
 } from "../lib/data-state.ts";
 import type { Company, NewsItem } from "../lib/data-state.ts";
-import { bubblesForDate, defaultDate, formatValue, installLayouts, totalForDate } from "../lib/layout.ts";
-import type { Bubble, DayLayouts } from "../lib/layout.ts";
+import {
+  bubblesForDate,
+  defaultDate,
+  formatValue,
+  hasLayoutForDate,
+  installLayouts,
+  totalForDate,
+} from "../lib/layout.ts";
+import type { Bubble, DayLayouts, Placed } from "../lib/layout.ts";
 import workerUrl from "./layout.worker.ts?worker&url";
 import type { LayoutRequest } from "./layout.worker.ts";
 import { layoutCacheKey, layoutStore, loadLayouts } from "./layout-cache.ts";
@@ -70,7 +77,47 @@ const peak = (() => {
   return burst ? peakDay(FIRST_DAY, burst.date, totalForDate) : undefined;
 })();
 let peakBubbles: Bubble[] | undefined;
-let layoutsReady = false;
+let fullLayoutsReady = false;
+let fullLayoutsStarted = false;
+
+function hasDayLayout(date: string = day): boolean {
+  return fullLayoutsReady || hasLayoutForDate(date);
+}
+
+function installSeedLayouts(): void {
+  const el = document.querySelector<HTMLScriptElement>("[data-story-layouts]");
+  if (!el?.textContent) return;
+  try {
+    const raw = JSON.parse(el.textContent) as {
+      first: string;
+      last: string;
+      edgeGap: number;
+      dealGap: number;
+      days: Record<string, Record<string, [number, number, number]>>;
+    };
+    const days = new Map<string, Map<string, Placed>>();
+    for (const [date, entries] of Object.entries(raw.days)) {
+      const placed = new Map<string, Placed>();
+      for (const [id, [x, y, r]] of Object.entries(entries)) {
+        placed.set(id, { x, y, r });
+      }
+      days.set(date, placed);
+    }
+    installLayouts(datasetId, {
+      first: raw.first,
+      last: raw.last,
+      edgeGap: raw.edgeGap,
+      dealGap: raw.dealGap,
+      days,
+    });
+    if (peak && hasLayoutForDate(peak.date)) {
+      peakBubbles = bubblesForDate(peak.date);
+    }
+  } catch {}
+}
+
+installSeedLayouts();
+
 function computeLayouts(): Promise<DayLayouts> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(workerUrl, { type: "module" });
@@ -89,20 +136,29 @@ function computeLayouts(): Promise<DayLayouts> {
 
 async function prepareLayouts(): Promise<void> {
   const install = (layouts: DayLayouts) => {
+    const hadCurrentDay = hasDayLayout(day);
     installLayouts(datasetId, layouts);
     peakBubbles = peak ? bubblesForDate(peak.date) : undefined;
-    layoutsReady = true;
-    render();
+    fullLayoutsReady = true;
+    if (!hadCurrentDay) render();
   };
   let key: string;
   try {
     key = await layoutCacheKey(datasetId, workerUrl, { companies, values, deals, first: FIRST_DAY, last: LAST_DAY });
   } catch {
-    // A browser without a working digest can still use the worker, without caching.
     install(await computeLayouts());
     return;
   }
   await loadLayouts(layoutStore, datasetId, key, computeLayouts, install);
+}
+
+function ensureFullLayouts(): void {
+  if (fullLayoutsStarted) return;
+  fullLayoutsStarted = true;
+  void prepareLayouts().catch((error: unknown) => {
+    fullLayoutsStarted = false;
+    console.error(error);
+  });
 }
 const ordered = inDateOrder(news.filter((item) => item.kind === "money" && item.date >= FIRST_DAY));
 const byId = new Map(ordered.map((item) => [item.id, item]));
@@ -169,7 +225,7 @@ let phoneEvents: ReturnType<typeof createPhoneEvents> | undefined;
 
 // The phone timeline is the last thing in the sheet, so the report link sits above it, inside
 // the content that scrolls.
-function mountTimeline(): void {
+function mountTimeline(initial = false): void {
   (desktopLayout.matches ? desktop : phoneSheet).append(timeline);
   if (desktopLayout.matches) {
     stopBubble(phoneSvg);
@@ -181,7 +237,7 @@ function mountTimeline(): void {
     timeline.prepend((phoneEvents ??= createPhoneEvents()).panel);
     updateTimeline(true);
   }
-  if (layoutsReady) drawBubble(true);
+  if (!initial && hasDayLayout()) drawBubble(true);
 }
 
 const timelineEvents = ordered;
@@ -426,7 +482,7 @@ function ariaFor(itemTitle: string, date: string): string {
 
 function partnersOf(id: string, date: string): string[] {
   const clamped = date < FIRST_DAY ? FIRST_DAY : date > LAST_DAY ? LAST_DAY : date;
-  const shown = layoutsReady ? new Set(bubblesForDate(clamped).map((bubble) => bubble.id)) : null;
+  const shown = hasDayLayout(clamped) ? new Set(bubblesForDate(clamped).map((bubble) => bubble.id)) : null;
   const visible = (company: string) => (shown ? shown.has(company) : isCompanyShown(company, clamped));
   if (!visible(id)) return [];
   const out: string[] = [];
@@ -440,7 +496,7 @@ function partnersOf(id: string, date: string): string[] {
 }
 
 function isCompanyShown(id: string, date: string): boolean {
-  if (!layoutsReady) {
+  if (!hasDayLayout(date)) {
     const company = companyById.get(id);
     return !!company && company.first_mention <= date && (!company.ended || date <= company.ended)
       && valueOn(values, id, date) !== null;
@@ -734,7 +790,10 @@ function drawBubble(immediate: boolean): void {
       : "M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5");
   }
 
-  if (!layoutsReady) return;
+  if (!hasDayLayout()) {
+    ensureFullLayouts();
+    return;
+  }
   const chapter = chapterIndex === null ? undefined : chapters[chapterIndex];
   const nowPlayers = fitPlayers || chapter ? playersNow() : [];
   const players = fitPlayers ? nowPlayers : [];
@@ -1064,6 +1123,7 @@ function goToChapter(index: number, chapterStep = false): void {
 
 // Leave Story for Explore on the same day, or the day reached by scrubbing.
 function leaveStory(date: string, soon = false): void {
+  ensureFullLayouts();
   chapterIndex = null;
   storyListOpen = false;
   itemId = null;
@@ -1089,12 +1149,13 @@ function setItem(item: NewsItem): void {
   day = item.date;
   resetZoom(focused);
   // Refit to the new players, but stay zoomed even when there is no tighter fit.
-  if (focused && (!fitPlayers || (layoutsReady && cameraView(1).z <= cameraView(1, []).z))) {
+  if (focused && (!fitPlayers || (hasDayLayout() && cameraView(1).z <= cameraView(1, []).z))) {
     manual = fallback;
   }
 }
 
 function selectItem(id: string): void {
+  ensureFullLayouts();
   const item = byId.get(id);
   if (!item) return;
   setItem(item);
@@ -1116,6 +1177,7 @@ function snapToEdgeItem(date: string): boolean {
 // Opening a company temporarily frames it. Back or tapping it again restores the previous view.
 function chooseCompany(id: string): void {
   if (!companyById.has(id)) return;
+  ensureFullLayouts();
   if (companyId === id) {
     clearCompany();
     return;
@@ -1150,6 +1212,7 @@ function step(direction: -1 | 1): void {
 }
 
 function moveTo(date: string): void {
+  ensureFullLayouts();
   day = date;
   // Dragging the slider frames nothing, so the view is the whole frame and the button keeps
   // the whole state until an item or a company is picked.
@@ -1221,7 +1284,7 @@ document.addEventListener("click", (event) => {
   if (control.dataset.zoom === "fit") {
     const toWhole = fitPlayers || manual !== 1;
     resetZoom(!toWhole);
-    if (!toWhole && (!fitPlayers || (layoutsReady && cameraView(1).z <= cameraView(1, []).z))) {
+    if (!toWhole && (!fitPlayers || (hasDayLayout() && cameraView(1).z <= cameraView(1, []).z))) {
       manual = 2;
     }
     render();
@@ -1381,7 +1444,7 @@ const PAN_STEP = 5; // the arrow keys move the view this many units
 
 for (const svg of document.querySelectorAll<SVGSVGElement>("[data-bubble]")) {
   const panningView = (): CameraView | null => {
-    if (!layoutsReady || (!fitPlayers && manual === 1)) return null;
+    if (!hasDayLayout() || (!fitPlayers && manual === 1)) return null;
     const view = cameraView(manual);
     return view.z > 1 ? view : null;
   };
@@ -1392,7 +1455,7 @@ for (const svg of document.querySelectorAll<SVGSVGElement>("[data-bubble]")) {
     return { x: 100 * (x - box.left) / box.width, y: 100 * (y - box.top) / box.height };
   };
   const zoom = (factor: number, from = centre, to = from): void => {
-    if (!layoutsReady) return;
+    if (!hasDayLayout()) return;
     const bubbles = bubblesForDate(day);
     const players = fitPlayers ? playersNow() : [];
     const view = dayView(bubbles, players, manual, day, burst?.date, peakBubbles);
@@ -1605,10 +1668,20 @@ if (!startsOnVote && savedVisit && savedVisit.address === stateAddress()) {
     resetZoom();
   }
 }
-mountTimeline();
+mountTimeline(true);
 if (startsOnVote || resumesVote) openVote();
 render();
-void prepareLayouts().catch((error: unknown) => console.error(error));
+if (chapterIndex === null || !hasDayLayout()) {
+  ensureFullLayouts();
+} else {
+  setTimeout(() => {
+    if ("requestIdleCallback" in window) {
+      window.requestIdleCallback(() => ensureFullLayouts(), { timeout: 1000 });
+    } else {
+      ensureFullLayouts();
+    }
+  }, 1000);
+}
 
 // Keep isolated targets 44px wide and split crowded targets at their midpoint.
 function placeTimelineDots(inner: HTMLElement): void {
@@ -1702,7 +1775,7 @@ function placeTimelineLabels(): void {
   });
 }
 
-desktopLayout.addEventListener("change", mountTimeline);
+desktopLayout.addEventListener("change", () => mountTimeline());
 window.addEventListener("resize", drawTimeline);
 if (timelineInner) new ResizeObserver(drawTimeline).observe(timelineInner);
 window.addEventListener("resize", fitDesktopStoryTitle);

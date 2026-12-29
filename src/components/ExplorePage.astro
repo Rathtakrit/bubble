@@ -4,6 +4,7 @@ import "../styles/tokens.css";
 import "../styles/explore.css";
 import {
   burst,
+  companies,
   deals,
   kindColour,
   kinds,
@@ -13,9 +14,10 @@ import {
   pillLabel,
   status,
   useDataset,
+  values,
 } from "../lib/data.ts";
 import type { DatasetId } from "../lib/data.ts";
-import { formatValue, totalForDate } from "../lib/layout.ts";
+import { dayLayouts, formatValue, totalForDate } from "../lib/layout.ts";
 import {
   dayLabel,
   FIRST_DAY,
@@ -117,6 +119,37 @@ const firstEnd = monthName.format(new Date(`${firstDay}T00:00:00Z`));
 const lastEnd = dayLabel(timelineEnd);
 
 const chaptersJson = JSON.stringify(chapters).replace(/</g, "\\u003c");
+const roundCoord = (value: number) => Math.round(value * 10000) / 10000;
+const fullLayout = dayLayouts(
+  companies,
+  values,
+  allDeals,
+  LAST_DAY,
+  firstDay,
+);
+const seedDates = new Set<string>(chapters.map((chapter) => {
+  if (chapter.date < fullLayout.first) return fullLayout.first;
+  if (chapter.date > fullLayout.last) return fullLayout.last;
+  return chapter.date;
+}));
+if (peak) seedDates.add(peak.date);
+const seedDays: Record<string, Record<string, [number, number, number]>> = {};
+for (const date of seedDates) {
+  const placed = fullLayout.days.get(date);
+  if (!placed) continue;
+  const entries: Record<string, [number, number, number]> = {};
+  for (const [companyId, spot] of placed) {
+    entries[companyId] = [roundCoord(spot.x), roundCoord(spot.y), roundCoord(spot.r)];
+  }
+  seedDays[date] = entries;
+}
+const storyLayoutsJson = JSON.stringify({
+  first: fullLayout.first,
+  last: fullLayout.last,
+  edgeGap: roundCoord(fullLayout.edgeGap),
+  dealGap: roundCoord(fullLayout.dealGap),
+  days: seedDays,
+}).replace(/</g, "\\u003c");
 const statusLine = setStatus === "sample" ? "Sample data, for testing only." : "";
 const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemTitle}`;
 ---
@@ -666,6 +699,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
     )}
 
     <script type="application/json" data-story-chapters set:html={chaptersJson}></script>
+    <script type="application/json" data-story-layouts set:html={storyLayoutsJson}></script>
     <script>
       import "../scripts/explore.ts";
     </script>
