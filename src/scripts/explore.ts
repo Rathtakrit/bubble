@@ -235,6 +235,7 @@ function mountTimeline(initial = false): void {
     else drawTimeline();
   } else {
     stopBubble(desktopSvg);
+    invalidateTimelineMetrics();
     timeline.prepend((phoneEvents ??= createPhoneEvents()).panel);
     updateTimeline(true);
   }
@@ -1916,7 +1917,7 @@ function placeTimelineLabels(
 
   for (const item of candidates) {
     const skip = story
-      ? !!currentChapter && item.text === currentChapter.title
+      ? item.outside || (!!currentChapter && item.text === currentChapter.title)
       : item.id === selected;
     let span: { left: number; right: number } | undefined;
     let spanPx = "";
