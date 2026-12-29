@@ -115,6 +115,33 @@ export function chapterWarnings(
   return warnings;
 }
 
+export type StorySourceLink = { href: string; label: string };
+
+export function storySourceLinks(
+  sources: readonly string[],
+  nameOf: (url: string) => string,
+): StorySourceLink[] {
+  const urls = sources.flatMap((source) => {
+    try {
+      const url = new URL(source);
+      return url.protocol === "https:" || url.protocol === "http:" ? [url] : [];
+    } catch {
+      return [];
+    }
+  });
+  const names = urls.map((url) => nameOf(url.href));
+  const totals = new Map<string, number>();
+  const seen = new Map<string, number>();
+  for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
+  return urls.map((url, index) => {
+    const name = names[index];
+    if (totals.get(name) === 1) return { href: url.href, label: name };
+    const number = (seen.get(name) ?? 0) + 1;
+    seen.set(name, number);
+    return { href: url.href, label: `${name} ${number}` };
+  });
+}
+
 // The chapter files of one set as raw text. Astro reads them while the site is built, so the site
 // never asks for them at run time, and a changed chapter shows up on the next build.
 // import.meta.glob takes only literal patterns and options, so each set has its own call.

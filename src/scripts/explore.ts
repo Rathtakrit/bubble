@@ -24,6 +24,7 @@ import { layoutCacheKey, layoutStore, loadLayouts } from "./layout-cache.ts";
 import { bubbleAtPoint, renderBubble, stopBubble } from "../lib/bubble.ts";
 import { clampPan, dayView, panView, peakDay, zoomBy } from "../lib/camera.ts";
 import type { CameraView } from "../lib/camera.ts";
+import { storySourceLinks } from "../lib/story.ts";
 import type { Chapter } from "../lib/story.ts";
 import { SHEET_TAP_PX, snapSheet } from "../lib/sheet.ts";
 import type { SheetState } from "../lib/sheet.ts";
@@ -61,7 +62,13 @@ const loadDataset = requested === "dotcom"
     : () => import("../lib/datasets/ai.ts");
 activateDataset((await loadDataset()).dataset);
 const isPast = datasetId !== "ai";
-const peak = burst ? peakDay(FIRST_DAY, burst.date, totalForDate) : undefined;
+const peak = (() => {
+  const raw = document.body.dataset.peak;
+  if (raw) {
+    try { return JSON.parse(raw) as { date: string; total: number }; } catch {}
+  }
+  return burst ? peakDay(FIRST_DAY, burst.date, totalForDate) : undefined;
+})();
 let peakBubbles: Bubble[] | undefined;
 let layoutsReady = false;
 function computeLayouts(): Promise<DayLayouts> {
@@ -409,7 +416,7 @@ timelineMotion.addEventListener("change", () => {
 
 function setText(name: string, text: string): void {
   for (const element of document.querySelectorAll<HTMLElement>(`[data-bind="${name}"]`)) {
-    element.textContent = text;
+    if (element.textContent !== text) element.textContent = text;
   }
 }
 
@@ -512,6 +519,8 @@ function renderCompany(company: Company): void {
   }
 }
 
+let renderedStoryIndex: number | null = chapters.length > 0 ? 0 : null;
+
 function render(soon = false, chapterStep = false): void {
   // A company the chosen day does not show goes back to the quiet day.
   if (companyId !== null && !isCompanyShown(companyId, day)) {
@@ -570,15 +579,18 @@ function render(soon = false, chapterStep = false): void {
     // The docked sheet's one line: the chapter being read.
     setText("dock-title", storyChapter.title);
     // Every paragraph, word for word, in a plain text block rather than markup.
-    for (const text of document.querySelectorAll<HTMLElement>('[data-bind="story-text"]')) {
-      text.textContent = "";
-      for (const paragraph of storyChapter.paragraphs) {
-        const element = document.createElement("p");
-        element.textContent = paragraph;
-        text.appendChild(element);
+    if (storyAt !== renderedStoryIndex) {
+      renderedStoryIndex = storyAt;
+      for (const text of document.querySelectorAll<HTMLElement>('[data-bind="story-text"]')) {
+        text.textContent = "";
+        for (const paragraph of storyChapter.paragraphs) {
+          const element = document.createElement("p");
+          element.textContent = paragraph;
+          text.appendChild(element);
+        }
       }
+      renderStorySources(storyChapter.sources);
     }
-    renderStorySources(storyChapter.sources);
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="chapter-earlier"]')) {
       button.disabled = storyAt === 0;
     }
@@ -687,41 +699,23 @@ function fitDesktopStoryTitle(): void {
 }
 
 function renderStorySources(sources: readonly string[]): void {
-  const urls = sources.flatMap((source) => {
-    try {
-      const url = new URL(source);
-      return url.protocol === "https:" || url.protocol === "http:" ? [url] : [];
-    } catch {
-      return [];
-    }
-  });
-  const names = urls.map((url) => publisherName(url.href));
-  const totals = new Map<string, number>();
-  const seen = new Map<string, number>();
-  for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
-  const labels = names.map((name) => {
-    if (totals.get(name) === 1) return name;
-    const number = (seen.get(name) ?? 0) + 1;
-    seen.set(name, number);
-    return `${name} ${number}`;
-  });
+  const links = storySourceLinks(sources, publisherName);
   for (const line of document.querySelectorAll<HTMLElement>("[data-story-sources]")) {
-    line.hidden = urls.length === 0;
+    line.hidden = links.length === 0;
     line.replaceChildren();
     if (line.hidden) continue;
     const label = document.createElement("span");
     label.className = "story-sources-label";
     label.textContent = "Sources";
     line.append(label);
-    urls.forEach((url, index) => {
-      const name = labels[index];
+    links.forEach((entry, index) => {
       const link = document.createElement("a");
       link.className = "source";
-      link.href = url.href;
+      link.href = entry.href;
       link.target = "_blank";
       link.rel = "noopener";
-      link.setAttribute("aria-label", `Source: ${name}, opens in a new tab`);
-      link.textContent = `${name} ↗`;
+      link.setAttribute("aria-label", `Source: ${entry.label}, opens in a new tab`);
+      link.textContent = `${entry.label} ↗`;
       if (index > 0) line.append(" · ");
       line.append(link);
     });
