@@ -230,6 +230,7 @@ function mountTimeline(initial = false): void {
   if (desktopLayout.matches) {
     stopBubble(phoneSvg);
     phoneEvents?.panel.remove();
+    invalidateTimelineMetrics();
     if (phoneEvents) updateTimeline(true);
     else drawTimeline();
   } else {
@@ -322,64 +323,225 @@ for (const item of timelineEvents) {
   stripDots?.append(dot);
 }
 
+const timelineSummary = document.querySelector<HTMLElement>("[data-timeline-summary]");
+const stripBracket = document.querySelector<HTMLElement>("[data-strip-bracket]");
+const stripCurrent = document.querySelector<HTMLElement>("[data-strip-current]");
+const stripSlider = document.querySelector<HTMLInputElement>("[data-strip-slider]");
+const currentMarker = timelineInner?.querySelector<HTMLElement>("[data-timeline-current]") ?? null;
+const currentFlag = currentMarker?.querySelector<HTMLElement>("[data-current-flag]") ?? null;
+const timelineSliders = timelineInner
+  ? Array.from(timelineInner.querySelectorAll<HTMLInputElement>("[data-slider]"))
+  : [];
+
+type TimelineItem = {
+  el: HTMLElement;
+  scalePct: number;
+  id: string | undefined;
+  isDot: boolean;
+  isStory: boolean;
+  isStoryLabel: boolean;
+  isExploreLabel: boolean;
+  isBurst: boolean;
+  zoomOnly: boolean;
+  text: string;
+  percent: number;
+  outside: boolean;
+  lastOutside: string;
+  lastLeft: string;
+  lastSpan: string;
+};
+
+const firstEventId = timelineEvents[0]?.id;
+const lastEventId = timelineEvents[timelineEvents.length - 1]?.id;
+const timelineItems: TimelineItem[] = timelineInner
+  ? Array.from(timelineInner.querySelectorAll<HTMLElement>("[data-timeline-date]")).map((el) => {
+    const id = el.dataset.timelineId ?? el.dataset.news;
+    if (id && (id === firstEventId || id === lastEventId)) {
+      delete el.dataset.zoomOnly;
+    }
+    const isDot = el.classList.contains("timeline-dot");
+    const isStoryLabel = el.hasAttribute("data-story-label");
+    const isStory = el.classList.contains("story-dot") || isStoryLabel;
+    const isExploreLabel = el.hasAttribute("data-timeline-id");
+    const isBurst = el.classList.contains("timeline-burst");
+    return {
+      el,
+      scalePct: scale.percentOf(el.dataset.timelineDate!),
+      id,
+      isDot,
+      isStory,
+      isStoryLabel,
+      isExploreLabel,
+      isBurst,
+      zoomOnly: el.dataset.zoomOnly === "true",
+      text: isStoryLabel ? (el.textContent?.trim() ?? "") : "",
+      percent: Number.parseFloat(el.style.left) || 0,
+      outside: el.dataset.outside === "true",
+      lastOutside: el.dataset.outside ?? "",
+      lastLeft: el.style.left,
+      lastSpan: "",
+    };
+  })
+  : [];
+
+const storyTimelineItems = timelineItems.filter((item) => item.isStory || item.isBurst);
+const exploreTimelineItems = timelineItems.filter((item) => !item.isStory);
+const storyDots = timelineItems.filter((item) => item.isDot && item.isStory);
+const exploreDots = timelineItems.filter((item) => item.isDot && !item.isStory);
+const storyLabels = timelineItems.filter((item) => item.isStoryLabel);
+const exploreLabels = timelineItems.filter((item) => item.isExploreLabel);
+const burstItem = timelineItems.find((item) => item.isBurst) ?? null;
+
+type TimelineMetrics = {
+  width: number;
+  height: number;
+  above: readonly [number, number];
+  below: readonly [number, number];
+  markerWidth: number;
+  markerTop: number;
+  markerBottom: number;
+  flagTop: number;
+  flagBottom: number;
+  flagOffsetX: number;
+  burstWidth: number;
+};
+
+let timelineMetrics: TimelineMetrics | null = null;
+const flagWidths = new Map<string, number>();
+const labelSizes = new Map<HTMLElement, { key: string; width: number; height: number }>();
+let lastDotsKey = "";
+
+function invalidateTimelineMetrics(): void {
+  timelineMetrics = null;
+  flagWidths.clear();
+  labelSizes.clear();
+  lastDotsKey = "";
+}
+
+function getTimelineMetrics(inner: HTMLElement): TimelineMetrics | null {
+  if (timelineMetrics !== null) return timelineMetrics;
+  const width = inner.clientWidth;
+  if (!width) return null;
+  if (currentFlag && !currentFlag.textContent) currentFlag.textContent = dayLabel(day);
+  const bounds = inner.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return null;
+  const style = getComputedStyle(inner);
+  const row = (name: string) => Number.parseFloat(style.getPropertyValue(`--label-${name}`));
+  const markerRect = currentMarker?.getBoundingClientRect();
+  const flagRect = currentFlag?.getBoundingClientRect();
+  const flagCssLeft = currentFlag ? (Number.parseFloat(currentFlag.style.left) || 0) : 0;
+  let burstWidth = 0;
+  if (burstItem) {
+    const prevOutside = burstItem.el.dataset.outside;
+    if (prevOutside === "true") burstItem.el.dataset.outside = "false";
+    const br = burstItem.el.getBoundingClientRect();
+    burstWidth = br.height > 0 ? br.width : 0;
+    if (prevOutside === "true") burstItem.el.dataset.outside = "true";
+  }
+  timelineMetrics = {
+    width,
+    height: bounds.height,
+    above: [row("near-above"), row("far-above")],
+    below: [row("near-below"), row("far-below")],
+    markerWidth: markerRect?.width ?? 0,
+    markerTop: markerRect ? markerRect.top - bounds.top : 0,
+    markerBottom: markerRect ? markerRect.bottom - bounds.top : 0,
+    flagTop: flagRect ? flagRect.top - bounds.top : 0,
+    flagBottom: flagRect ? flagRect.bottom - bounds.top : 0,
+    flagOffsetX: markerRect && flagRect ? (flagRect.left - markerRect.left - flagCssLeft) : 0,
+    burstWidth,
+  };
+  return timelineMetrics;
+}
+
 function timelineHandleAt(window: TimelineWindow): number {
   return Math.max(0, Math.min(100, windowPercent(scale.percentOf(day), window)));
 }
 
 function drawTimeline(): void {
   const inner = timelineInner;
-  if (!inner?.clientWidth) return;
+  if (!inner) return;
+  const metrics = getTimelineMetrics(inner);
+  if (!metrics) return;
+
+  const dayText = dayLabel(day);
+  let flagWidth = 0;
+  if (currentFlag) {
+    const cachedWidth = flagWidths.get(dayText);
+    if (cachedWidth !== undefined) {
+      flagWidth = cachedWidth;
+      if (currentFlag.textContent !== dayText) currentFlag.textContent = dayText;
+    } else {
+      if (currentFlag.textContent !== dayText) currentFlag.textContent = dayText;
+      flagWidth = currentFlag.offsetWidth;
+      if (flagWidth > 0) flagWidths.set(dayText, flagWidth);
+    }
+  }
+
   const firstShown = scale.dateOf(visibleTimeline.start);
   const lastShown = scale.dateOf(visibleTimeline.end);
-  const summary = document.querySelector<HTMLElement>("[data-timeline-summary]");
-  if (summary) summary.textContent = `${dayLabel(firstShown)} → ${dayLabel(lastShown)}`;
+  if (timelineSummary) {
+    const text = `${dayLabel(firstShown)} → ${dayLabel(lastShown)}`;
+    if (timelineSummary.textContent !== text) timelineSummary.textContent = text;
+  }
   const bracket = timelineZoomed ? strip.bracket(firstShown, lastShown) : { left: 0, width: 100 };
-  const bracketElement = document.querySelector<HTMLElement>("[data-strip-bracket]");
-  if (bracketElement) {
-    bracketElement.style.left = `${bracket.left}%`;
-    bracketElement.style.width = `${bracket.width}%`;
+  if (stripBracket) {
+    stripBracket.style.left = `${bracket.left}%`;
+    stripBracket.style.width = `${bracket.width}%`;
   }
-  const stripCurrent = document.querySelector<HTMLElement>("[data-strip-current]");
-  if (stripCurrent) stripCurrent.style.left = `${strip.percentOf(day)}%`;
-  const stripSlider = document.querySelector<HTMLInputElement>("[data-strip-slider]");
+  const stripPct = strip.percentOf(day);
+  if (stripCurrent) stripCurrent.style.left = `${stripPct}%`;
   if (stripSlider) {
-    stripSlider.value = String(Math.round(strip.percentOf(day) * 100));
-    stripSlider.setAttribute("aria-valuetext", dayLabel(day));
+    stripSlider.value = String(Math.round(stripPct * 100));
+    stripSlider.setAttribute("aria-valuetext", dayText);
   }
-  drawTimelineDots(inner, visibleTimeline);
+
+  const story = document.body.dataset.mode === "story";
+  const dotsKey = `${story ? 1 : 0}|${timelineZoomed ? 1 : 0}|${metrics.width}|${visibleTimeline.start}|${visibleTimeline.middle}|${visibleTimeline.end}|${timelineTarget.ids.join(",")}`;
+  if (dotsKey !== lastDotsKey) {
+    lastDotsKey = dotsKey;
+    drawTimelineDots(visibleTimeline, story, metrics.width);
+  }
+
   const current = timelineHandle;
   inner.style.setProperty("--timeline-current", `${current}%`);
-  const marker = inner.querySelector<HTMLElement>("[data-timeline-current]");
-  if (marker) {
-    marker.style.left = `${current}%`;
-    const flag = marker.querySelector<HTMLElement>("[data-current-flag]");
-    if (flag) {
-      flag.textContent = dayLabel(day);
-      const x = inner.clientWidth * current / 100;
-      flag.style.left = `${Math.max(-x, Math.min(-flag.offsetWidth / 2, inner.clientWidth - x - flag.offsetWidth))}px`;
+  const markerX = metrics.width * current / 100;
+  let flagLeft = 0;
+  if (currentMarker) {
+    currentMarker.style.left = `${current}%`;
+    if (currentFlag) {
+      flagLeft = Math.max(-markerX, Math.min(-flagWidth / 2, metrics.width - markerX - flagWidth));
+      currentFlag.style.left = `${flagLeft}px`;
     }
   }
-  for (const slider of inner.querySelectorAll<HTMLInputElement>("[data-slider]")) {
-    slider.value = String(Math.round(current * 100));
-    slider.setAttribute("aria-valuetext", dayLabel(day));
+  const sliderVal = String(Math.round(current * 100));
+  for (const slider of timelineSliders) {
+    slider.value = sliderVal;
+    slider.setAttribute("aria-valuetext", dayText);
   }
-  placeTimelineLabels();
+  placeTimelineLabels(metrics, story, markerX, flagLeft, flagWidth);
 }
 
-function drawTimelineDots(inner: HTMLElement, window: TimelineWindow): void {
-  const ids = new Set(timelineTarget.ids);
-  for (const element of inner.querySelectorAll<HTMLElement>("[data-timeline-date]")) {
-    const percent = windowPercent(scale.percentOf(element.dataset.timelineDate!), window);
-    const id = element.dataset.timelineId ?? element.dataset.news;
-    // The whole line must still offer its first and last items, even in sets where
-    // an end item does not have a key or small date flag.
-    if (id && (id === timelineEvents[0]?.id || id === timelineEvents[timelineEvents.length - 1]?.id)) {
-      delete element.dataset.zoomOnly;
+function drawTimelineDots(window: TimelineWindow, story: boolean, width: number): void {
+  const ids = timelineZoomed && !story ? new Set(timelineTarget.ids) : null;
+  const activeItems = story ? storyTimelineItems : exploreTimelineItems;
+  for (const item of activeItems) {
+    const percent = windowPercent(item.scalePct, window);
+    const outside = percent < 0 || percent > 100 || (ids !== null && !!item.id && !ids.has(item.id));
+    item.percent = percent;
+    item.outside = outside;
+    const outsideStr = String(outside);
+    if (item.lastOutside !== outsideStr) {
+      item.lastOutside = outsideStr;
+      item.el.dataset.outside = outsideStr;
     }
-    element.dataset.outside = String(percent < 0 || percent > 100 || (timelineZoomed && !!id && !ids.has(id)));
-    element.style.left = `${percent}%`;
+    const leftStr = `${percent}%`;
+    if (item.lastLeft !== leftStr) {
+      item.lastLeft = leftStr;
+      item.el.style.left = leftStr;
+    }
   }
-  placeTimelineDots(inner);
+  placeTimelineDots(story, width);
 }
 
 function sameTimelineWindow(a: TimelineWindow, b: TimelineWindow): boolean {
@@ -1684,102 +1846,195 @@ if (chapterIndex === null || !hasDayLayout()) {
 }
 
 // Keep isolated targets 44px wide and split crowded targets at their midpoint.
-function placeTimelineDots(inner: HTMLElement): void {
-  if (!inner.clientWidth) return;
-  const dots = Array.from(inner.querySelectorAll<HTMLButtonElement>(".timeline-dot"))
-    .filter((dot) => dot.offsetHeight > 0)
-    .map((dot) => ({ dot, x: Number.parseFloat(dot.style.left) * inner.clientWidth / 100 }))
-    .sort((a, b) => a.x - b.x);
-  // Fan out coincident or nearly coincident dots so each has its own reachable centre.
+function placeTimelineDots(story: boolean, width: number): void {
+  if (!width) return;
+  const source = story ? storyDots : exploreDots;
+  const dots: { item: TimelineItem; x: number; dateX: number }[] = [];
+  for (const item of source) {
+    if (item.outside) continue;
+    if (!story && item.zoomOnly && !timelineZoomed) continue;
+    const dateX = item.percent * width / 100;
+    dots.push({ item, x: dateX, dateX });
+  }
+  dots.sort((a, b) => a.x - b.x);
   const spacing = 10;
-  dots.forEach((entry, index) => {
+  for (let index = 0; index < dots.length; index++) {
     const previous = dots[index - 1];
-    entry.x = previous ? Math.max(entry.x, previous.x + spacing) : Math.max(entry.x, 0);
-  });
+    dots[index].x = previous ? Math.max(dots[index].x, previous.x + spacing) : Math.max(dots[index].x, 0);
+  }
   for (let index = dots.length - 1; index >= 0; index--) {
     const next = dots[index + 1];
-    dots[index].x = Math.min(dots[index].x, next ? next.x - spacing : inner.clientWidth);
+    dots[index].x = Math.min(dots[index].x, next ? next.x - spacing : width);
   }
-  dots.forEach(({ dot, x }, index) => {
+  for (let index = 0; index < dots.length; index++) {
+    const { item, x, dateX } = dots[index];
     const previous = dots[index - 1];
     const next = dots[index + 1];
     const left = Math.max(x - 22, previous ? (previous.x + x) / 2 : -22);
-    const right = Math.min(x + 22, next ? (x + next.x) / 2 : inner.clientWidth + 22);
-    const dateX = Number.parseFloat(dot.style.left) * inner.clientWidth / 100;
-    dot.style.setProperty("--dot-left", `${left - dateX}px`);
-    dot.style.setProperty("--dot-width", `${right - left}px`);
-    dot.style.setProperty("--dot-center", `${x - left}px`);
-  });
+    const right = Math.min(x + 22, next ? (x + next.x) / 2 : width + 22);
+    item.el.style.setProperty("--dot-left", `${left - dateX}px`);
+    item.el.style.setProperty("--dot-width", `${right - left}px`);
+    item.el.style.setProperty("--dot-center", `${x - left}px`);
+  }
 }
 
 // Measure wrapped titles and keep them clear of the flag and the burst line.
-function placeTimelineLabels(): void {
-  const inner = timelineInner;
-  if (!inner?.clientWidth) return;
-  const story = document.body.dataset.mode === "story";
+function placeTimelineLabels(
+  metrics: TimelineMetrics,
+  story: boolean,
+  markerX: number,
+  flagLeft: number,
+  flagWidth: number,
+): void {
   const selected = itemId ?? latestOnOrBefore(ordered, day)?.id;
   const currentChapter = chapterIndex === null ? null : chapters[chapterIndex];
-  const labels = Array.from(inner.querySelectorAll<HTMLElement>(story
-    ? "[data-story-label]"
-    : '[data-timeline-id]:not([data-outside="true"])'));
-  const bounds = inner.getBoundingClientRect();
-  const burstLine = inner.querySelector<HTMLElement>(".timeline-burst")?.getBoundingClientRect();
-  const spans = burstLine?.width && burstLine.height ? {
-    left: { left: 0, right: Math.max(0, burstLine.left - bounds.left - 8) },
-    right: { left: Math.min(bounds.width, burstLine.right - bounds.left + 8), right: bounds.width },
-  } : null;
-  const anchors = labels.map((label) => {
-    label.hidden = story
-      ? !!currentChapter && label.textContent?.trim() === currentChapter.title
-      : label.dataset.timelineId === selected;
-    const percent = Number.parseFloat(label.style.left);
-    if (!spans) {
-      label.style.removeProperty("--label-span");
-      return { percent };
-    }
-    const x = percent / 100 * bounds.width;
-    // Keep labels on their date's side; a date at the marker uses the roomier side.
-    const span = x <= spans.left.right ? spans.left : x >= spans.right.left ? spans.right
-      : spans.left.right >= spans.right.right - spans.right.left ? spans.left : spans.right;
-    label.style.setProperty("--label-span", `${span.right - span.left}px`);
-    return { percent, span };
-  });
+  const candidates = story
+    ? storyLabels
+    : exploreLabels.filter((item) => !item.outside && (!item.zoomOnly || timelineZoomed));
 
-  const boxes = labels.flatMap((label, index) => {
-    const { width, height } = label.getBoundingClientRect();
-    return width > 0 && height > 0 && height <= 28 ? [{
-      id: String(index), ...anchors[index], width, height,
-    }] : [];
-  });
-  const reserved: LabelRect[] = [];
-  for (const element of inner.querySelectorAll("[data-current-flag], [data-timeline-current]")) {
-    const { left, right, top, bottom } = element.getBoundingClientRect();
-    reserved.push({ left: left - bounds.left, right: right - bounds.left, top: top - bounds.top, bottom: bottom - bounds.top });
+  let spans: { left: { left: number; right: number }; right: { left: number; right: number } } | null = null;
+  if (burstItem && !burstItem.outside && metrics.burstWidth > 0) {
+    const burstLeft = (burstItem.percent / 100) * metrics.width;
+    const burstRight = burstLeft + metrics.burstWidth;
+    spans = {
+      left: { left: 0, right: Math.max(0, burstLeft - 8) },
+      right: { left: Math.min(metrics.width, burstRight + 8), right: metrics.width },
+    };
   }
-  const style = getComputedStyle(inner);
-  const row = (name: string) => Number.parseFloat(style.getPropertyValue(`--label-${name}`));
-  const placed = placeLabels(boxes, bounds.width, {
-    above: [row("near-above"), row("far-above")],
-    below: [row("near-below"), row("far-below")],
-    height: bounds.height,
+
+  const maxWidth = !story && timelineZoomed ? 320 : 120;
+  type Anchor = {
+    item: TimelineItem;
+    skip: boolean;
+    percent: number;
+    span?: { left: number; right: number };
+    spanPx: string;
+    sizeKey: string;
+  };
+  const anchors: Anchor[] = [];
+  const toMeasure: Anchor[] = [];
+
+  for (const item of candidates) {
+    const skip = story
+      ? !!currentChapter && item.text === currentChapter.title
+      : item.id === selected;
+    let span: { left: number; right: number } | undefined;
+    let spanPx = "";
+    let spanCap = maxWidth;
+    if (spans) {
+      const x = (item.percent / 100) * metrics.width;
+      span = x <= spans.left.right ? spans.left : x >= spans.right.left ? spans.right
+        : spans.left.right >= spans.right.right - spans.right.left ? spans.left : spans.right;
+      const spanWidth = span.right - span.left;
+      spanPx = `${spanWidth}px`;
+      spanCap = Math.min(maxWidth, Math.round(spanWidth));
+    }
+    const sizeKey = `${story ? "s" : "e"}|${timelineZoomed ? 1 : 0}|${spanCap}`;
+    const anchor: Anchor = { item, skip, percent: item.percent, span, spanPx, sizeKey };
+    anchors.push(anchor);
+    if (!skip) {
+      const cached = labelSizes.get(item.el);
+      if (!cached || cached.key !== sizeKey) toMeasure.push(anchor);
+    }
+  }
+
+  if (toMeasure.length > 0) {
+    for (const anchor of toMeasure) {
+      const { item, spanPx } = anchor;
+      if (item.el.hidden) item.el.hidden = false;
+      if (item.lastSpan !== spanPx) {
+        item.lastSpan = spanPx;
+        if (spanPx) item.el.style.setProperty("--label-span", spanPx);
+        else item.el.style.removeProperty("--label-span");
+      }
+    }
+    for (const anchor of toMeasure) {
+      const { width, height } = anchor.item.el.getBoundingClientRect();
+      if (width > 0 && height > 0) {
+        labelSizes.set(anchor.item.el, { key: anchor.sizeKey, width, height });
+      }
+    }
+  }
+
+  const boxes: { id: string; percent: number; span?: { left: number; right: number }; width: number; height: number }[] = [];
+  for (let index = 0; index < anchors.length; index++) {
+    const anchor = anchors[index];
+    if (anchor.skip) continue;
+    const size = labelSizes.get(anchor.item.el);
+    if (size && size.width > 0 && size.height > 0 && size.height <= 28) {
+      boxes.push({
+        id: String(index),
+        percent: anchor.percent,
+        span: anchor.span,
+        width: size.width,
+        height: size.height,
+      });
+    }
+  }
+
+  const reserved: LabelRect[] = [];
+  if (currentMarker) {
+    reserved.push({
+      left: markerX,
+      right: markerX + metrics.markerWidth,
+      top: metrics.markerTop,
+      bottom: metrics.markerBottom,
+    });
+  }
+  if (currentFlag) {
+    const fl = markerX + metrics.flagOffsetX + flagLeft;
+    reserved.push({
+      left: fl,
+      right: fl + flagWidth,
+      top: metrics.flagTop,
+      bottom: metrics.flagBottom,
+    });
+  }
+
+  const placed = placeLabels(boxes, metrics.width, {
+    above: metrics.above,
+    below: metrics.below,
+    height: metrics.height,
     reserved,
   });
-  labels.forEach((label, index) => {
+
+  for (let index = 0; index < anchors.length; index++) {
+    const { item, spanPx } = anchors[index];
     const spot = placed.get(String(index));
-    label.hidden = !spot;
-    if (!spot) return;
-    label.dataset.side = spot.side;
-    label.dataset.row = String(spot.row);
-    label.dataset.align = spot.align;
-    label.style.marginLeft = `${spot.shift}px`;
-  });
+    const shouldHide = !spot;
+    if (item.el.hidden !== shouldHide) item.el.hidden = shouldHide;
+    if (!spot) continue;
+    if (item.lastSpan !== spanPx) {
+      item.lastSpan = spanPx;
+      if (spanPx) item.el.style.setProperty("--label-span", spanPx);
+      else item.el.style.removeProperty("--label-span");
+    }
+    if (item.el.dataset.side !== spot.side) item.el.dataset.side = spot.side;
+    const rowStr = String(spot.row);
+    if (item.el.dataset.row !== rowStr) item.el.dataset.row = rowStr;
+    if (item.el.dataset.align !== spot.align) item.el.dataset.align = spot.align;
+    const shiftStr = `${spot.shift}px`;
+    if (item.el.style.marginLeft !== shiftStr) item.el.style.marginLeft = shiftStr;
+  }
 }
 
 desktopLayout.addEventListener("change", () => mountTimeline());
-window.addEventListener("resize", drawTimeline);
-if (timelineInner) new ResizeObserver(drawTimeline).observe(timelineInner);
+window.addEventListener("resize", () => {
+  invalidateTimelineMetrics();
+  drawTimeline();
+});
+if (timelineInner) {
+  new ResizeObserver((entries) => {
+    const rect = entries[0]?.contentRect;
+    if (!rect || !timelineMetrics || Math.abs(rect.width - timelineMetrics.width) > 0.5 || Math.abs(rect.height - timelineMetrics.height) > 0.5) {
+      invalidateTimelineMetrics();
+    }
+    drawTimeline();
+  }).observe(timelineInner);
+}
 window.addEventListener("resize", fitDesktopStoryTitle);
 document.fonts.ready.then(() => {
+  invalidateTimelineMetrics();
   drawTimeline();
   fitDesktopStoryTitle();
 }, () => {});
