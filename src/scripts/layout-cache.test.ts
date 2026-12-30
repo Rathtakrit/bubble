@@ -163,4 +163,14 @@ test("packed layouts round-trip through structured clone and reject malformed co
     await loadLayouts(badStore, "ai", buildKey, async () => { recomputed = true; return packed; }, () => {});
     assert.equal(recomputed, true);
   }
+
+  assert.deepStrictEqual(bubblesOn("2026-01-02x", companies, values, [], installed), []);
+  const partial: DayLayouts = {
+    ...raw,
+    days: new Map([
+      ["2026-01-01", new Map([["a", { x: 40, y: 50, r: 10 }]])],
+      ["2026-01-03", new Map([["b", { x: 60, y: 52, r: 9 }]])],
+    ]),
+  };
+  assert.throws(() => packDayLayouts(partial), /Missing layout for 2026-01-02/);
 });

@@ -937,7 +937,7 @@ export function packDayLayouts(layout: DayLayouts): PackedDayLayouts {
   for (let d = 0; d < dayCount; d++) {
     const date = new Date(firstMs + d * 86_400_000).toISOString().slice(0, 10);
     const placed = layout.days.get(date);
-    if (!placed) continue;
+    if (!placed) throw new Error(`Missing layout for ${date}`);
     const base = d * stride * 3;
     for (const [id, spot] of placed) {
       const c = idIndex.get(id);
@@ -1008,14 +1008,14 @@ export function bubblesOn(
     const { packed } = layout;
     const { firstMs, idIndex } = lookupForPacked(packed);
     const idx = Math.round((Date.parse(day) - firstMs) / 86_400_000);
-    if (idx < 0 || idx >= packed.dayCount) return out;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= packed.dayCount) return out;
     const base = idx * packed.ids.length * 3;
     for (const company of companies) {
       const c = idIndex.get(company.id);
       if (c === undefined) continue;
       const off = base + c * 3;
       const r = packed.coords[off + 2];
-      if (r < 0) continue;
+      if (!Number.isFinite(r) || r < 0) continue;
       if (!isShown(company, day)) continue;
       const value = valueOn(values, company.id, day);
       if (value === null) continue;
