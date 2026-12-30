@@ -897,6 +897,12 @@ export function installLayouts(id: DatasetId, layout: DayLayouts): void {
   realLayouts.set(id, layout);
 }
 
+export function hasLayoutForDate(date: string): boolean {
+  const layout = realLayouts.get(datasetId);
+  if (!layout) return false;
+  return layout.days.has(clampDate(date, layout));
+}
+
 // A date before the first day uses the first day's layout; after the last day, the last day's.
 function clampDate(date: string, layout: DayLayouts): string {
   if (date < layout.first) return layout.first;

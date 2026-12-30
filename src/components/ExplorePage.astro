@@ -1,10 +1,10 @@
 ---
-import "@fontsource/instrument-serif/400.css";
-import "@fontsource-variable/instrument-sans/index.css";
+import "../styles/fonts.css";
 import "../styles/tokens.css";
 import "../styles/explore.css";
 import {
   burst,
+  companies,
   deals,
   kindColour,
   kinds,
@@ -14,9 +14,10 @@ import {
   pillLabel,
   status,
   useDataset,
+  values,
 } from "../lib/data.ts";
 import type { DatasetId } from "../lib/data.ts";
-import { formatValue, totalForDate } from "../lib/layout.ts";
+import { dayLayouts, formatValue, totalForDate } from "../lib/layout.ts";
 import {
   dayLabel,
   FIRST_DAY,
@@ -27,7 +28,8 @@ import {
   timelineEndDay,
   timelineScale,
 } from "../lib/timeline.ts";
-import { chapterProblems, chapterSources, orderChapterFiles } from "../lib/story.ts";
+import { peakDay } from "../lib/camera.ts";
+import { chapterProblems, chapterSources, orderChapterFiles, storySourceLinks } from "../lib/story.ts";
 import type { Chapter } from "../lib/story.ts";
 import { voteQuarters, voteYears } from "../lib/vote.ts";
 import HeaderVote from "./HeaderVote.astro";
@@ -77,9 +79,11 @@ const pillName = pillLabel(pill);
 const keyDates = ordered.filter((item) => item.key_date);
 const smallDates = ordered.filter((item) => item.small_date);
 const publisher = publisherName(current.source);
-// One day scale for the main rail and slider; busy months get more room.
+const firstChapter = chapters[0];
+const firstChapterSources = storySourceLinks(firstChapter.sources, publisherName);
+const peak = burst ? peakDay(firstDay, burst.date, totalForDate) : undefined;
 const scale = timelineScale(timelineEnd, { red: keyDates, blue: smallDates });
-const sliderValue = Math.round(scale.percentOf(current.date) * 100);
+const sliderValue = Math.round(scale.percentOf(firstChapter.date) * 100);
 
 // The legend under the bubble: every kind the set uses, with the colour of its money line. The
 // phone's version keeps the design's short names for the AI set's three kinds; a past set shows
@@ -89,7 +93,7 @@ const PHONE_LABELS: Record<string, string> = {
   cloud: "Cloud",
   chip: "Chips",
 };
-const total = formatValue(totalForDate(current.date));
+const total = formatValue(totalForDate(firstChapter.date));
 const legend = setKinds.map((kind) => ({
   label: kind.label,
   phoneLabel: isPast ? kind.label : (PHONE_LABELS[kind.id] ?? kind.label),
@@ -114,8 +118,38 @@ const monthName = new Intl.DateTimeFormat("en-GB", { month: "short", year: "nume
 const firstEnd = monthName.format(new Date(`${firstDay}T00:00:00Z`));
 const lastEnd = dayLabel(timelineEnd);
 
-const firstChapter = chapters[0];
 const chaptersJson = JSON.stringify(chapters).replace(/</g, "\\u003c");
+const roundCoord = (value: number) => Math.round(value * 10000) / 10000;
+const fullLayout = dayLayouts(
+  companies,
+  values,
+  allDeals,
+  LAST_DAY,
+  firstDay,
+);
+const seedDates = new Set<string>(chapters.map((chapter) => {
+  if (chapter.date < fullLayout.first) return fullLayout.first;
+  if (chapter.date > fullLayout.last) return fullLayout.last;
+  return chapter.date;
+}));
+if (peak) seedDates.add(peak.date);
+const seedDays: Record<string, Record<string, [number, number, number]>> = {};
+for (const date of seedDates) {
+  const placed = fullLayout.days.get(date);
+  if (!placed) continue;
+  const entries: Record<string, [number, number, number]> = {};
+  for (const [companyId, spot] of placed) {
+    entries[companyId] = [roundCoord(spot.x), roundCoord(spot.y), roundCoord(spot.r)];
+  }
+  seedDays[date] = entries;
+}
+const storyLayoutsJson = JSON.stringify({
+  first: fullLayout.first,
+  last: fullLayout.last,
+  edgeGap: roundCoord(fullLayout.edgeGap),
+  dealGap: roundCoord(fullLayout.dealGap),
+  days: seedDays,
+}).replace(/</g, "\\u003c");
 const statusLine = setStatus === "sample" ? "Sample data, for testing only." : "";
 const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemTitle}`;
 ---
@@ -141,7 +175,15 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
     <meta property="og:title" content={pageTitle} />
     <meta property="og:description" content={description} />
   </head>
-  <body data-mode="explore" data-dataset={id}>
+  <body data-mode="story" data-dataset={id} data-peak={peak ? JSON.stringify(peak) : undefined}>
+    <script is:inline>
+      if (location.search) {
+        const p = new URLSearchParams(location.search);
+        if (!p.has('chapter') && (p.has('news') || p.has('company') || p.has('date'))) {
+          document.body.dataset.mode = 'explore';
+        }
+      }
+    </script>
     <div class="layout-desktop">
       <header class="site-header">
         <a class="wordmark" href="/">Bubble</a>
@@ -158,7 +200,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
         <div class="story-column">
           <p class="kicker boom-kicker explore-only">{bubbleName}</p>
           <p class="kicker boom-kicker story-only" data-bind="story-kicker">Chapter 1</p>
-          <div data-block="item">
+          <div data-block="item" hidden>
             <h1 class="big-heading" data-bind="title">{current.title}</h1>
             <span class:list={["pill", `pill-${pillColour}`]} data-bind="pill"
               ><span class="pill-line" aria-hidden="true"></span
@@ -204,7 +246,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
             >
           </div>
 
-          <div data-block="story" hidden>
+          <div data-block="story">
             <h1 class="big-heading" data-bind="story-title" tabindex="-1">
               {firstChapter.title}
             </h1>
@@ -213,9 +255,14 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
                 <p>{paragraph}</p>
               ))}
             </div>
-            <p class="story-sources" data-story-sources hidden></p>
+            <p class="story-sources" data-story-sources hidden={firstChapterSources.length === 0}>
+              {firstChapterSources.length > 0 && <span class="story-sources-label">Sources</span>}
+              {firstChapterSources.map((entry, index) => (
+                <>{index > 0 && " · "}<a class="source" href={entry.href} target="_blank" rel="noopener" aria-label={`Source: ${entry.label}, opens in a new tab`}>{entry.label} ↗</a></>
+              ))}
+            </p>
             <div class="button-row">
-              <button type="button" class="button" data-action="chapter-earlier">
+              <button type="button" class="button" data-action="chapter-earlier" disabled>
                 ← Earlier
               </button>
               <button type="button" class="button button-primary" data-action="chapter-next" data-story-next>
@@ -245,7 +292,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
               <ol class="chapter-list-items">
                 {chapters.map((chapter) => (
                   <li>
-                    <button type="button" class="chapter-row" data-chapter={chapter.number}>
+                    <button type="button" class="chapter-row" data-chapter={chapter.number} aria-current={chapter.number === 1 ? "true" : undefined}>
                       <span class="chapter-row-kicker">
                         Chapter {chapter.number} · {dayLabel(chapter.date)}
                       </span>
@@ -302,7 +349,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
             step="1"
             value={sliderValue}
             aria-label="Day"
-            aria-valuetext={dayLabel(current.date)}
+            aria-valuetext={dayLabel(firstChapter.date)}
           />
           {
             keyDates.map((item) => {
@@ -483,7 +530,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
         </div>
       </div>
 
-      <section class="sheet" aria-label="News item" data-sheet>
+      <section class="sheet" aria-label="Chapter" data-sheet>
         <button
           type="button"
           class="sheet-handle"
@@ -494,12 +541,12 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
           <span class="grabber" aria-hidden="true"></span>
         </button>
         <div class="dock-row">
-          <p class="dock-title" data-bind="dock-title">{current.title}</p>
+          <p class="dock-title" data-bind="dock-title">{firstChapter.title}</p>
         </div>
 
         <p class="sheet-kicker boom-kicker explore-only" data-bind="kicker-phone">{bubbleName}</p>
 
-        <div data-block="item">
+        <div data-block="item" hidden>
           <h1 class="sheet-title" data-bind="title">{current.title}</h1>
           <p class="summary" data-bind="summary">{current.summary}</p>
           <a
@@ -541,7 +588,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
           <p class="status">{statusLine && `${statusLine} `}<a href="https://github.com/Rathtakrit/bubble/issues/new/choose">Report a problem</a></p>
         </div>
 
-        <div data-block="story" hidden>
+        <div data-block="story">
           <p class="sheet-kicker boom-kicker" data-bind="story-kicker">Chapter 1</p>
           <h1 class="sheet-title" data-bind="story-title" tabindex="-1">
             {firstChapter.title}
@@ -551,7 +598,12 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
               <p>{paragraph}</p>
             ))}
           </div>
-          <p class="story-sources" data-story-sources hidden></p>
+          <p class="story-sources" data-story-sources hidden={firstChapterSources.length === 0}>
+            {firstChapterSources.length > 0 && <span class="story-sources-label">Sources</span>}
+            {firstChapterSources.map((entry, index) => (
+              <>{index > 0 && " · "}<a class="source" href={entry.href} target="_blank" rel="noopener" aria-label={`Source: ${entry.label}, opens in a new tab`}>{entry.label} ↗</a></>
+            ))}
+          </p>
           {id === "ai" && (
             <button type="button" class="button button-primary vote-story-phone" data-action="vote-open" data-vote-story-phone hidden>
               Will it pop? Guess →
@@ -647,6 +699,7 @@ const ariaFor = (itemTitle: string, date: string) => `${dayLabel(date)}, ${itemT
     )}
 
     <script type="application/json" data-story-chapters set:html={chaptersJson}></script>
+    <script type="application/json" data-story-layouts set:html={storyLayoutsJson}></script>
     <script>
       import "../scripts/explore.ts";
     </script>
