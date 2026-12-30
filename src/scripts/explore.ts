@@ -18,13 +18,14 @@ import {
 import type { Company, NewsItem } from "../lib/data-state.ts";
 import {
   bubblesForDate,
+  dayLayoutsFromPacked,
   defaultDate,
   formatValue,
   hasLayoutForDate,
   installLayouts,
   totalForDate,
 } from "../lib/layout.ts";
-import type { Bubble, DayLayouts, Placed } from "../lib/layout.ts";
+import type { Bubble, DayLayouts, PackedDayLayouts, Placed } from "../lib/layout.ts";
 import workerUrl from "./layout.worker.ts?worker&url";
 import type { LayoutRequest } from "./layout.worker.ts";
 import { layoutCacheKey, layoutStore, loadLayouts } from "./layout-cache.ts";
@@ -121,15 +122,22 @@ installSeedLayouts();
 function computeLayouts(): Promise<DayLayouts> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(workerUrl, { type: "module" });
-    worker.onmessage = (event: MessageEvent<DayLayouts>) => {
+    worker.onmessage = (event: MessageEvent<PackedDayLayouts>) => {
       worker.terminate();
-      resolve(event.data);
+      resolve(dayLayoutsFromPacked(event.data));
     };
     worker.onerror = () => {
       worker.terminate();
       reject(new Error("Bubble layouts could not load. Reload the page to try again."));
     };
-    const request: LayoutRequest = { companies, values, deals, firstDay: FIRST_DAY, lastDay: LAST_DAY };
+    const request: LayoutRequest = {
+      companies,
+      values,
+      deals,
+      firstDay: FIRST_DAY,
+      lastDay: LAST_DAY,
+      packed: true,
+    };
     worker.postMessage(request);
   });
 }

@@ -49,6 +49,16 @@ export type Arrow = Curve & {
   side: 1 | -1;
 };
 
+export type PackedDayLayouts = {
+  first: string;
+  last: string;
+  edgeGap: number;
+  dealGap: number;
+  ids: string[];
+  dayCount: number;
+  coords: Float64Array;
+};
+
 // The placed circles for every day, in frame units, ready to draw.
 export type DayLayouts = {
   first: string;
@@ -58,6 +68,7 @@ export type DayLayouts = {
   // pair has, and the bigger one every pair with a deal has.
   edgeGap: number;
   dealGap: number;
+  packed?: PackedDayLayouts;
 };
 
 // Force settings. The simulation works in raw units (r0 = sqrt of the value in US$ bn)
@@ -892,6 +903,73 @@ export function dayLayouts(
   return { first, last, days, edgeGap: edgeGap * fit.scale, dealGap: dealGap * fit.scale };
 }
 
+const packedLookup = new WeakMap<PackedDayLayouts, { firstMs: number; idIndex: Map<string, number> }>();
+
+function lookupForPacked(packed: PackedDayLayouts): { firstMs: number; idIndex: Map<string, number> } {
+  let info = packedLookup.get(packed);
+  if (!info) {
+    const idIndex = new Map<string, number>();
+    for (let i = 0; i < packed.ids.length; i++) idIndex.set(packed.ids[i], i);
+    info = { firstMs: Date.parse(packed.first), idIndex };
+    packedLookup.set(packed, info);
+  }
+  return info;
+}
+
+export function packDayLayouts(layout: DayLayouts): PackedDayLayouts {
+  if (layout.packed) return layout.packed;
+  const ids: string[] = [];
+  const idIndex = new Map<string, number>();
+  for (const placed of layout.days.values()) {
+    for (const id of placed.keys()) {
+      if (!idIndex.has(id)) {
+        idIndex.set(id, ids.length);
+        ids.push(id);
+      }
+    }
+  }
+  const firstMs = Date.parse(layout.first);
+  const lastMs = Date.parse(layout.last);
+  const dayCount = Math.round((lastMs - firstMs) / 86_400_000) + 1;
+  const stride = ids.length;
+  const coords = new Float64Array(dayCount * stride * 3);
+  for (let i = 2; i < coords.length; i += 3) coords[i] = -1;
+  for (let d = 0; d < dayCount; d++) {
+    const date = new Date(firstMs + d * 86_400_000).toISOString().slice(0, 10);
+    const placed = layout.days.get(date);
+    if (!placed) throw new Error(`Missing layout for ${date}`);
+    const base = d * stride * 3;
+    for (const [id, spot] of placed) {
+      const c = idIndex.get(id);
+      if (c === undefined) continue;
+      const off = base + c * 3;
+      coords[off] = spot.x;
+      coords[off + 1] = spot.y;
+      coords[off + 2] = spot.r;
+    }
+  }
+  return {
+    first: layout.first,
+    last: layout.last,
+    edgeGap: layout.edgeGap,
+    dealGap: layout.dealGap,
+    ids,
+    dayCount,
+    coords,
+  };
+}
+
+export function dayLayoutsFromPacked(packed: PackedDayLayouts): DayLayouts {
+  return {
+    first: packed.first,
+    last: packed.last,
+    edgeGap: packed.edgeGap,
+    dealGap: packed.dealGap,
+    days: new Map(),
+    packed,
+  };
+}
+
 // Workers send Maps directly through structured clone; no rounding or reconstruction needed.
 export function installLayouts(id: DatasetId, layout: DayLayouts): void {
   realLayouts.set(id, layout);
@@ -900,7 +978,13 @@ export function installLayouts(id: DatasetId, layout: DayLayouts): void {
 export function hasLayoutForDate(date: string): boolean {
   const layout = realLayouts.get(datasetId);
   if (!layout) return false;
-  return layout.days.has(clampDate(date, layout));
+  const day = clampDate(date, layout);
+  if (layout.packed) {
+    const { firstMs } = lookupForPacked(layout.packed);
+    const idx = Math.round((Date.parse(day) - firstMs) / 86_400_000);
+    return idx >= 0 && idx < layout.packed.dayCount;
+  }
+  return layout.days.has(day);
 }
 
 // A date before the first day uses the first day's layout; after the last day, the last day's.
@@ -919,8 +1003,36 @@ export function bubblesOn(
   layout: DayLayouts = dayLayouts(companies, values, deals),
 ): Bubble[] {
   const day = clampDate(date, layout);
-  const placed = layout.days.get(day);
   const out: Bubble[] = [];
+  if (layout.packed) {
+    const { packed } = layout;
+    const { firstMs, idIndex } = lookupForPacked(packed);
+    const idx = Math.round((Date.parse(day) - firstMs) / 86_400_000);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= packed.dayCount) return out;
+    const base = idx * packed.ids.length * 3;
+    for (const company of companies) {
+      const c = idIndex.get(company.id);
+      if (c === undefined) continue;
+      const off = base + c * 3;
+      const r = packed.coords[off + 2];
+      if (!Number.isFinite(r) || r < 0) continue;
+      if (!isShown(company, day)) continue;
+      const value = valueOn(values, company.id, day);
+      if (value === null) continue;
+      out.push({
+        id: company.id,
+        name: company.name,
+        ticker: company.ticker,
+        kind: company.kind,
+        x: packed.coords[off],
+        y: packed.coords[off + 1],
+        r,
+        value,
+      });
+    }
+    return out;
+  }
+  const placed = layout.days.get(day);
   if (!placed) return out;
   for (const company of companies) {
     const spot = placed.get(company.id);

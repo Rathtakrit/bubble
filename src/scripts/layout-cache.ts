@@ -15,15 +15,37 @@ export async function layoutCacheKey(dataset: string, workerUrl: string, data: u
   return `${dataset}|${workerUrl}|${hash}`;
 }
 
+function validPacked(layout: DayLayouts, first: number, last: number): boolean {
+  const packed = layout.packed;
+  if (!packed || typeof packed !== "object") return false;
+  if (packed.first !== layout.first || packed.last !== layout.last
+    || packed.edgeGap !== layout.edgeGap || packed.dealGap !== layout.dealGap) return false;
+  if (!Array.isArray(packed.ids) || !packed.ids.every((id) => typeof id === "string")
+    || new Set(packed.ids).size !== packed.ids.length) return false;
+  const expectedDays = Math.round((last - first) / 86_400_000) + 1;
+  if (packed.dayCount !== expectedDays) return false;
+  if (!(packed.coords instanceof Float64Array)) return false;
+  if (packed.coords.length !== expectedDays * packed.ids.length * 3) return false;
+  const coords = packed.coords;
+  for (let i = 0; i < coords.length; i += 3) {
+    const x = coords[i];
+    const y = coords[i + 1];
+    const r = coords[i + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r) || (r < 0 && r !== -1)) return false;
+  }
+  return true;
+}
+
 function validLayouts(value: unknown): value is DayLayouts {
   if (!value || typeof value !== "object") return false;
   const layout = value as DayLayouts;
   if (typeof layout.first !== "string" || typeof layout.last !== "string"
-    || !Number.isFinite(layout.edgeGap) || !Number.isFinite(layout.dealGap)
-    || !(layout.days instanceof Map) || !layout.days.has(layout.first) || !layout.days.has(layout.last)) return false;
+    || !Number.isFinite(layout.edgeGap) || !Number.isFinite(layout.dealGap)) return false;
   const first = Date.parse(layout.first);
   const last = Date.parse(layout.last);
   if (!Number.isFinite(first) || !Number.isFinite(last) || first > last) return false;
+  if (layout.packed !== undefined) return validPacked(layout, first, last);
+  if (!(layout.days instanceof Map) || !layout.days.has(layout.first) || !layout.days.has(layout.last)) return false;
   for (let time = first; time <= last; time += 86_400_000) {
     const circles = layout.days.get(new Date(time).toISOString().slice(0, 10));
     if (!(circles instanceof Map)) return false;
